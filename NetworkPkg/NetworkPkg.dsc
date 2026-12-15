@@ -112,6 +112,7 @@
 [Components]
   NetworkPkg/WifiConnectionManagerDxe/WifiConnectionManagerDxe.inf
   NetworkPkg/Application/VConfig/VConfig.inf
+  NetworkPkg/Application/HttpTest/HttpTest.inf
   NetworkPkg/Library/DxeDpcLib/DxeDpcLib.inf
   NetworkPkg/Library/DxeHttpLib/DxeHttpLib.inf
   NetworkPkg/Library/DxeHttpIoLib/DxeHttpIoLib.inf

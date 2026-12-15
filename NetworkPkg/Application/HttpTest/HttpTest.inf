@@ -1,0 +1,44 @@
+## @file
+# Strict HTTPS integration-test client.
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = HttpTest
+  FILE_GUID      = 11835238-7B7C-4D05-97F2-30B797A959E9
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = UefiMain
+
+[Sources]
+  HttpTest.c
+  Validation.c
+  Validation.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  NetworkPkg/NetworkPkg.dec
+  ShellPkg/ShellPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  HttpLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiShellParametersProtocolGuid      ## CONSUMES
+  gEfiHttpServiceBindingProtocolGuid   ## CONSUMES
+  gEfiHttpProtocolGuid                 ## CONSUMES
+  gEfiHash2ServiceBindingProtocolGuid  ## CONSUMES
+  gEfiHash2ProtocolGuid                ## CONSUMES
+
+[Guids]
+  gEfiHashAlgorithmSha256Guid          ## CONSUMES
