@@ -1495,7 +1495,19 @@ HttpResponseWorker (
       goto Error2;
     }
 
-    Status = HttpsReceive (HttpInstance, &Fragment, HttpInstance->TimeoutEvent);
+    //
+    // TLS 1.3 post-handshake messages (for example NewSessionTicket and KeyUpdate)
+    // are carried in application_data records but yield no application bytes.
+    // Keep receiving until body data arrives, bounded by TimeoutEvent.
+    //
+    do {
+      if (Fragment.Bulk != NULL) {
+        FreePool (Fragment.Bulk);
+        Fragment.Bulk = NULL;
+      }
+
+      Status = HttpsReceive (HttpInstance, &Fragment, HttpInstance->TimeoutEvent);
+    } while (!EFI_ERROR (Status) && (Fragment.Len == 0));
 
     gBS->SetTimer (HttpInstance->TimeoutEvent, TimerCancel, 0);
 
