@@ -55,98 +55,110 @@ Shell-accessible filesystem. The platform needs working HttpDxe/TlsDxe, a real
 crypto provider, and Hash2DxeCrypto. NetworkPkg's standalone DSC is a build
 vehicle; it does not supply or validate the running platform's TLS provider.
 
-## Controlled server
+## TLS 1.3 conformance harness
 
-Use only a private lab network. Start with a new directory:
+HttpTest proves HTTP framing and body integrity, but the EFI HTTP protocol does
+not expose TLS negotiation. TLS behavior is therefore judged on the wire by a
+private test server, `Test/tls_oracle_server.c`. It records every handshake
+message, alert, and record type it exchanges with the firmware (OpenSSL message
+callback) and writes them as JSON. `Test/tls13_checks.py` evaluates that evidence
+against the normative text cited below; the firmware result alone is never
+treated as TLS evidence.
+
+[RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) (July 2026) obsoletes RFC 8446
+and is cited throughout. Hybrid key agreement is
+[RFC 10024](https://www.rfc-editor.org/rfc/rfc10024); ML-DSA signature schemes use
+the IANA code points assigned for draft-ietf-tls-mldsa.
+
+| Check | Requirement | Reference |
+| --- | --- | --- |
+| CH-LEGACY-VERSION | ClientHello legacy_version MUST be 0x0303 | RFC 9846 4.2.2 |
+| CH-COMPRESSION | legacy_compression_methods MUST be exactly one zero byte | RFC 9846 4.2.2 |
+| CH-SESSION-ID | legacy_session_id is empty or 32 bytes (compatibility mode) | RFC 9846 4.2.2, E.4 |
+| CH-SUPPORTED-VERSIONS | supported_versions is REQUIRED and offers 0x0304 | RFC 9846 4.3.1, 9.2 |
+| CH-MTI-EXTENSIONS | without PSK: signature_algorithms and supported_groups | RFC 9846 9.2 |
+| CH-GROUPS-KEYSHARE-PAIR | supported_groups and key_share appear together | RFC 9846 9.2 |
+| CH-KEYSHARE-SUBSET / -UNIQUE | shares match offered groups, in order, one per group | RFC 9846 4.3.8 |
+| CH-KEYSHARE-LENGTH | share size for the group (e.g. X25519MLKEM768 = 1216) | RFC 10024 4.1; RFC 9846 4.3.8.2 |
+| MTI-CIPHER / -SIGNATURE / -GROUP | TLS_AES_128_GCM_SHA256; rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256, rsa_pkcs1_sha256; secp256r1 | RFC 9846 9.1 |
+| SHOULD-X25519 | X25519 key exchange (WARN) | RFC 9846 9.1 |
+| SNI-LITERAL-IP | literal IP addresses are not permitted in server_name | RFC 6066 3 |
+| SH-VERSION / NEGOTIATED | selected version, cipher, group and CertificateVerify scheme | RFC 9846 4.3.1, 4.5.2 |
+| HRR-SAME-HELLO | the retried ClientHello is otherwise unchanged | RFC 9846 4.2.4 |
+| HRR-GROUP-VALID / -KEYSHARE-REPLACED | retry carries only the selected group's share | RFC 9846 4.3.8 |
+| HRR-COOKIE-ECHO | the HelloRetryRequest cookie is copied back | RFC 9846 4.3.2 |
+| KU-RESPONSE-* | update_requested is answered with update_not_requested before further data | RFC 9846 4.7.3 |
+| CLOSE-NOTIFY | close_notify before closing the write side | RFC 9846 6.1 |
+
+The checks are themselves tested: synthetic evidence covers every pass and fail
+branch, and an OpenSSL 3.5+ client, used as a reference TLS 1.3 implementation,
+must pass all checks for hybrid, HelloRetryRequest and cookie handshakes.
+
+### Running
+
+Build the oracle against OpenSSL 3.5 or later (ML-KEM, ML-DSA, hybrid groups):
 
 ```sh
-python3 NetworkPkg/Application/HttpTest/Test/fixtures.py /tmp/http-test-fixtures
-cd /tmp/http-test-fixtures
+cc -std=c11 -D_DEFAULT_SOURCE -O2 -I "$OPENSSL/include" \
+  NetworkPkg/Application/HttpTest/Test/tls_oracle_server.c \
+  "$OPENSSL/libssl.a" "$OPENSSL/libcrypto.a" -ldl -pthread -o tls_oracle_server
+cd NetworkPkg/Application/HttpTest/Test
+TLS_ORACLE_SERVER=$PWD/../../../../tls_oracle_server TLS_REFERENCE_OPENSSL="$OPENSSL/apps/openssl" \
+  python3 -m unittest discover -p 'test_*.py' -v
+python3 make_certs.py /private/lab/certs --openssl "$OPENSSL/apps/openssl"
+python3 tls13_firmware_matrix.py --fv <QemuQ35 FV dir> --httptest <HttpTest.efi> \
+  --oracle <tls_oracle_server> --certs /private/lab/certs --lab /private/lab/run-1
 ```
 
-The script prints the expected size and SHA-256. It creates complete, empty,
-truncated, corrupted, wrong-length, and HTTP-error responses. Only public,
-deterministic bytes are generated; it refuses to overwrite an existing directory.
+Each case boots a disposable QemuQ35 VM (copies of the firmware and variable
+store, a fresh FAT disk) with QEMU user networking; the oracle listens on host
+loopback, reached by the guest as 10.0.2.2. The CA (`TlsCaCertificate`) and
+cipher policy (`HttpTlsCipherList`) are loaded with `dmpstore -all -l`, because
+ML-DSA certificates exceed the Shell command-line length. Per-case directories
+keep the evidence, logs, firmware hash and a `conformance.json` verdict.
 
-Supply a lab server certificate and key. Its SAN must match the test URL, and
-its CA must be enrolled in the disposable firmware's `TlsCaCertificate` trust
-store. Keep keys outside the response directory: `-HTTP` serves files from its
-working directory. Do not use production credentials or modify host trust.
+The matrix covers the TLS 1.3 cipher suites, hybrid and traditional groups,
+HelloRetryRequest for a group and with a cookie, ECDSA, RSA-PSS and ML-DSA
+CertificateVerify, NewSessionTicket/KeyUpdate/close_notify during the body,
+an empty body, and negative cases (policy versus a TLS 1.2-only server, an
+untrusted CA, and a group the client does not offer).
 
-Example TLS 1.3 baseline (substitute certificate paths and a private bind address):
+### Current results (QemuQ35, OneCrypto from mu_crypto_release main)
 
-```sh
-openssl s_server -accept 127.0.0.1:8443 \
-  -cert /private/lab/server.pem -key /private/lab/server.key \
-  -tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256 \
-  -HTTP -http_server_binmode -trace > /private/lab/tls13.log 2>&1
-```
+All protocol checks pass except two non-conformances that occur on every
+connection:
 
-For QEMU user networking, a guest can normally reach the host through 10.0.2.2;
-verify the chosen network backend and server binding rather than assuming this.
-Use a URL hostname/IP covered by the certificate SAN.
+- **SNI-LITERAL-IP:** the client sends the URL's IP literal as `server_name`.
+  `TlsSetVerifyHost()` in the provider's TlsLib calls
+  `SSL_set_tlsext_host_name()` before testing for an IP literal.
+- **CLOSE-NOTIFY:** HttpDxe never sends close_notify; every close path ends in
+  `HttpCloseConnection()`, which aborts the TCP connection.
 
-After configuring the guest NIC and trust, run in the UEFI Shell:
+Other observations: TLS_CHACHA20_POLY1305_SHA256 (SHOULD) is rejected because
+the provider is built with `no-chacha`/`no-poly1305`; SecP384r1MLKEM1024 and
+pure ML-KEM groups are not offered and there is no platform group policy; a
+close_notify mid-body ends in the response timeout rather than an immediate
+error, because TlsLib does not report why a read returned no data.
 
-```text
-HttpTest.efi 0 https://10.0.2.2:8443/complete.http 65536 <printed-payload-sha256>
-```
-
-Argument zero selects the first handle exposing HTTP service binding; it is not
-necessarily Shell `eth0`. The selected handle is printed. Do not silently retry
-a failing case on another controller.
-
-For hybrid key-establishment testing, use OpenSSL with support for the required
-group (for example OpenSSL 3.5+ with X25519MLKEM768) and add:
-
-```text
--groups X25519MLKEM768
-```
-
-Keep the server TLS-1.3-only and restricted to that one group. Unsupported
-configuration must fail server startup, not fall back to another group.
-Verify server readiness before running the guest. Retain the successful
-handshake trace showing the selected version, cipher, and key share, together
-with the matching client result. Run one case at a time; the request path in
-the trace identifies the fixture. A TLS-1.3-only run without this evidence is
-**not** a PQC result.
-
-For the TLS 1.2 control, restart with `-tls1_2` instead of `-tls1_3`, omit
-`-ciphersuites`/the hybrid group, and explicitly select the intended TLS 1.2
-cipher with `-cipher`. Record firmware `HttpTlsCipherList` policy separately.
-
-## Expected initial outcomes
+## Expected HttpTest outcomes
 
 | Fixture | Expected result |
 | --- | --- |
 | complete.http | PASS with 65536 bytes and the payload digest |
-| empty.http | PASS with zero bytes and the printed empty digest |
+| empty.http | PASS with zero bytes and the empty digest |
 | corrupt.http | FAIL at sha256, EFI_CRC_ERROR |
 | wrong-length.http | FAIL at headers, EFI_PROTOCOL_ERROR |
-| truncated.http | FAIL during body reception; preserve the observed driver error/timeout |
-| not-found.http | FAIL, EFI_HTTP_ERROR; preserve the observed stage |
-
-Use the original payload size/digest for every non-empty negative control;
-use zero size/empty digest for not-found.http. A random failure does not validate
-a negative test. Establish the positive baseline first and inspect the failure
-stage, return status, byte count, and server trace for each control.
+| truncated.http | FAIL during body reception (timeout or connection error) |
+| not-found.http | FAIL, EFI_HTTP_ERROR |
 
 Clean teardown brutally resets the HTTP child and releases its resources. If
 reset itself fails, the app prints a failure and fail-stops rather than unloading
 while the driver might still hold pointers to its code or stack. The external
 watchdog must stop the disposable VM in this case.
 
-## Remaining investigation
+## Not yet covered
 
-These are not implemented or proven by the initial client:
-
-- Forced NewSessionTicket and KeyUpdate before headers and during body transfer.
-- Deterministic TLS/HTTP fragmentation, chunked framing, and alert/closure tests.
-- Certificate-chain size stress, negative trust/hostname tests, and policy matrix.
-- PQC certificate-chain signatures and TLS CertificateVerify negotiation:
-  inventory actual provider support before choosing fixtures.
-- Automated firmware/server provenance capture and correlated matrix execution.
-
-Do not treat any initial PASS as full PQC authentication or complete TLS 1.3
-stack validation. Reproduce failures against the unchanged stack before adding
-driver fixes, then keep each reproducer as regression coverage.
+- TLS 1.3 downgrade sentinel (RFC 9846 4.2.3) and encrypted fatal alerts.
+- Deterministic record fragmentation, chunked framing, large certificate chains.
+- Hostname (DNS SAN) verification and SNI with a DNS name.
+- Composite ML-DSA certificates: no TLS signature scheme is assigned.
