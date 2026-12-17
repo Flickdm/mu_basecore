@@ -1104,9 +1104,13 @@ HttpInitMsgParser (
   //
 
   //
-  // Set state to skip body parser if the message shouldn't have a message body.
+  // Set state to skip body parser if the message shouldn't have a message body,
+  // or if a non-chunked message declares an empty body. Transfer-Encoding takes
+  // precedence over Content-Length (RFC 9112 section 6.3).
   //
-  if (Parser->IgnoreBody) {
+  if (Parser->IgnoreBody ||
+      (!Parser->IsChunked && Parser->ContentLengthIsValid && (Parser->ContentLength == 0)))
+  {
     Parser->State = BodyParserComplete;
   } else {
     Parser->Callback = Callback;

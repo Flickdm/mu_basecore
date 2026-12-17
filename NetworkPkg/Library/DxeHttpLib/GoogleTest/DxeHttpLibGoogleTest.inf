@@ -1,0 +1,39 @@
+## @file
+# Host-based unit tests for DxeHttpLib.
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010017
+  BASE_NAME      = DxeHttpLibGoogleTest
+  FILE_GUID      = 0F1D8C2E-6A4B-4E0F-9C76-2B7C4E8A9D31
+  MODULE_TYPE    = HOST_APPLICATION
+  VERSION_STRING = 1.0
+
+#
+# The following information is for reference only and not required by the build tools.
+#
+#  VALID_ARCHITECTURES           = IA32 X64 AARCH64
+#
+
+[Sources]
+  DxeHttpLibGoogleTest.cpp
+  ../DxeHttpLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  UnitTestFrameworkPkg/UnitTestFrameworkPkg.dec
+  NetworkPkg/NetworkPkg.dec
+
+[LibraryClasses]
+  GoogleTestLib
+  BaseLib
+  DebugLib
+  MemoryAllocationLib
+  NetLib
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiHttpUtilitiesProtocolGuid
