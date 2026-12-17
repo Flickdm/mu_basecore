@@ -1447,7 +1447,14 @@ HttpResponseWorker (
     }
   }
 
-  ASSERT (HttpInstance->MsgParser != NULL);
+  if (HttpInstance->MsgParser == NULL) {
+    //
+    // The message is complete and there is no cached body data to return.
+    //
+    HttpMsg->BodyLength = 0;
+    Status              = EFI_SUCCESS;
+    goto Exit;
+  }
 
   //
   // We still need receive more data when there is no cache data and MsgParser is not NULL;
